@@ -1003,6 +1003,8 @@ This requires a YouTube restart to take effect.";
 "Hide More Button" = "Hide More Button";
 "Hide Feed Card Actions" = "Hide Feed Card Actions";
 "Hides the Like, Comment, Save and More buttons on feed video cards." = "Hides the Like, Comment, Save and More buttons on feed video cards.";
+"Hide You Library" = "Hide You Library";
+"Hides the Library section (Watch later, Liked videos) on the You tab." = "Hides the Library section (Watch later, Liked videos) on the You tab.";
 "Hold Search to Open Link" = "Hold Search to Open Link";
 "Hold the search button to open a copied YouTube link." = "Hold the search button to open a copied YouTube link.";
 "Ask before opening the Cast menu." = "Ask before opening the Cast menu.";

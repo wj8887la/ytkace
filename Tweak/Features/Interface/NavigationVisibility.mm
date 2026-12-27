@@ -33,6 +33,11 @@ static void YTKACEApplyNavigationWindows(void);
 static void YTKACEApplyNavigationSelectors(id owner);
 static BOOL YTKACEInsideRightNavigation(UIView *view);
 static BOOL YTKACEIsNavigationIcon(UIView *view);
+static UIView *YTKACENavigationValue(id owner, NSString *name);
+static void YTKACEApplySearchOnlyFallback(UIView *nav);
+static BOOL YTKACEIsSearchOnlyMode(void);
+static BOOL YTKACEIsKeptNavigationView(UIView *view);
+static BOOL YTKACEIsSearchNavigationView(UIView *view);
 
 static NSValue *YTKACENavigationIMPValue(IMP implementation) {
     return [NSValue value:&implementation withObjCType:@encode(IMP)];
@@ -248,11 +253,20 @@ static BOOL YTKACENavigationShouldHide(UIView *view) {
     }
     if (YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.NotificationsHidden") &&
         ([token containsString:@"notification"] ||
-         [token containsString:@"bell"])) {
+         [token containsString:@"bell"] ||
+         [token containsString:@"通知"] ||
+         [token containsString:@"铃铛"] ||
+         [token containsString:@"鈴鐺"] ||
+         [token containsString:@"提醒"])) {
         return YES;
     }
     if (YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.MessagesHidden") &&
-        YTKACEInsideRightNavigation(view) && YTKACEIsMessagesToken(token)) {
+        YTKACEInsideRightNavigation(view) &&
+        (YTKACEIsMessagesToken(token) ||
+         [token containsString:@"connections"] ||
+         [token containsString:@"消息"] ||
+         [token containsString:@"訊息"] ||
+         [token containsString:@"私信"])) {
         return YES;
     }
     if (YTKACEInsideRightNavigation(view)) {
@@ -380,7 +394,9 @@ static void YTKACEApplyNavigationTint(UIView *view, UIColor *color) {
 }
 
 static void YTKACEApplyNavigationTree(UIView *view) {
-    if ([NSStringFromClass(view.class) isEqualToString:@"YTRightNavigationButtons"]) {
+    BOOL rightNavigation =
+        [NSStringFromClass(view.class) isEqualToString:@"YTRightNavigationButtons"];
+    if (rightNavigation) {
         YTKACEApplyNavigationSelectors(view);
     }
     YTKACESetNavigationHidden(view, YTKACENavigationShouldHide(view));
@@ -391,6 +407,11 @@ static void YTKACEApplyNavigationTree(UIView *view) {
     for (UIView *subview in view.subviews) {
         YTKACEApplyNavigationTree(subview);
     }
+    // Last resort for "Search only": hide every button in the right navigation
+    // bar that isn't Search or one of the items that must stay (account avatar,
+    // settings gear). This also catches the notifications bell whose label or
+    // identifier changes with the app version and language.
+    if (rightNavigation) YTKACEApplySearchOnlyFallback(view);
 }
 
 void YTKACERefreshNavigationAppearance(void) {
@@ -441,6 +462,131 @@ static BOOL YTKACEIsAccountLikeView(UIView *view) {
         [token containsString:@"头像"];
 }
 
+// The ivar named by `name` on `owner` if it holds a view. Direct ivar reads
+// also find buttons whose getters the app doesn't expose as selectors.
+static UIView *YTKACENavigationIvarView(id owner, NSString *name) {
+    if (owner == nil || name.length == 0) return nil;
+    Ivar ivar = class_getInstanceVariable([owner class], name.UTF8String);
+    if (ivar != NULL) {
+        id value = object_getIvar(owner, ivar);
+        if ([value isKindOfClass:UIView.class]) return value;
+    }
+    return YTKACENavigationValue(owner, name);
+}
+
+static NSString *YTKACENavigationToken(UIView *view) {
+    if (view == nil) return @"";
+    return [[NSString stringWithFormat:@"%@ %@ %@ %@",
+             NSStringFromClass(view.class),
+             view.accessibilityIdentifier ?: @"",
+             view.accessibilityLabel ?: @"",
+             view.accessibilityHint ?: @""] lowercaseString];
+}
+
+static BOOL YTKACEIsSearchNavigationView(UIView *view) {
+    if (view == nil) return NO;
+    NSString *token = YTKACENavigationToken(view);
+    return [token containsString:@"search"] ||
+        [token containsString:@"搜索"] ||
+        [token containsString:@"搜尋"] ||
+        [token containsString:@"搜寻"] ||
+        [token containsString:@"magnif"];
+}
+
+// What stays visible when every other top bar switch is on: Search, the
+// account avatar and the settings gear (YTKACE's own gear is labelled
+// "YTKACE Settings").
+static BOOL YTKACEIsKeptNavigationView(UIView *view) {
+    if (view == nil) return NO;
+    NSString *token = YTKACENavigationToken(view);
+    if ([token containsString:@"ytkace"]) return YES;
+    for (NSString *word in @[@"search", @"搜索", @"搜尋", @"搜寻", @"magnif",
+                             @"settings", @"setting", @"gear", @"cog", @"齿轮", @"齒輪", @"设置", @"設定",
+                             @"account", @"avatar", @"profile", @"账号", @"账号", @"账户", @"帳號",
+                             @"头像", @"頭像", @"個人", @"个人"]) {
+        if ([token containsString:word]) return YES;
+    }
+    return NO;
+}
+
+static BOOL YTKACEIsKeptViewControllerView(UIView *view) {
+    if (view == nil) return NO;
+    if ([view isKindOfClass:NSClassFromString(@"YTAccountAvatarButton")]) return YES;
+    if ([view isKindOfClass:NSClassFromString(@"YTHeaderLogoView")]) return YES;
+    return NO;
+}
+
+static BOOL YTKACEIsSearchOnlyMode(void) {
+    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.SearchHidden")) return NO;
+    return YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.NotificationsHidden") &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.MessagesHidden") &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.CreateHidden") &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.MoreHidden") &&
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.CastHidden");
+}
+
+static BOOL YTKACEViewContainsView(UIView *outer, UIView *inner) {
+    for (UIView *current = inner; current != nil; current = current.superview) {
+        if (current == outer) return YES;
+    }
+    return NO;
+}
+
+static BOOL YTKACENavigationSubtreeHasKept(UIView *view, UIView *searchButton, NSUInteger depth) {
+    if (view == nil || depth > 6) return NO;
+    if (YTKACEIsKeptNavigationView(view)) return YES;
+    if (searchButton != nil && YTKACEViewContainsView(view, searchButton)) return YES;
+    for (UIView *child in view.subviews) {
+        if (YTKACENavigationSubtreeHasKept(child, searchButton, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static void YTKACEHideNonSearchChildren(UIView *container, UIView *searchButton, NSUInteger depth) {
+    if (container == nil || depth > 6) return;
+    for (UIView *child in [container.subviews copy]) {
+        if (child == searchButton ||
+            (searchButton != nil && YTKACEViewContainsView(searchButton, child))) {
+            // The search button itself, or something inside it.
+            continue;
+        }
+        BOOL containerOfKept = (searchButton != nil && YTKACEViewContainsView(child, searchButton)) ||
+            YTKACENavigationSubtreeHasKept(child, searchButton, depth + 1);
+        if (containerOfKept) {
+            // Keep this wrapper, but hide its other children.
+            YTKACEHideNonSearchChildren(child, searchButton, depth + 1);
+            continue;
+        }
+        if (YTKACEIsSearchNavigationView(child) && child.subviews.count == 0) continue;
+        if (YTKACEIsKeptNavigationView(child)) continue;
+        if (YTKACEIsKeptViewControllerView(child)) continue;
+        YTKACESetNavigationHidden(child, YES);
+    }
+}
+
+static void YTKACEApplySearchOnlyFallback(UIView *nav) {
+    if (nav == nil || !YTKACEIsSearchOnlyMode()) return;
+    UIView *searchButton = YTKACENavigationValue(nav, @"searchButton");
+    if (searchButton == nil) {
+        NSMutableArray<UIView *> *queue = [nav.subviews mutableCopy] ?: [NSMutableArray array];
+        NSUInteger scanned = 0;
+        while (queue.count != 0 && scanned < 60) {
+            UIView *candidate = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            scanned++;
+            if (YTKACEIsSearchNavigationView(candidate)) {
+                searchButton = candidate;
+                break;
+            }
+            [queue addObjectsFromArray:candidate.subviews];
+        }
+    }
+    // Without a recognisable Search button, leave the bar alone rather than
+    // risk hiding it.
+    if (searchButton == nil) return;
+    YTKACEHideNonSearchChildren(nav, searchButton, 0);
+}
+
 // The right navigation bar owner, YTHeaderViewController, keeps the camera and
 // overflow buttons in ivars. Find it up the responder chain from the bar.
 static void YTKACEApplyHeaderControllerNavigation(id owner) {
@@ -452,15 +598,44 @@ static void YTKACEApplyHeaderControllerNavigation(id owner) {
             BOOL hideCreate = YTKACEFeatureEnabled(
                 @"YTKACE.Preference.Navigation.CreateHidden");
             for (NSString *name in @[@"creationButton", @"cameraButton",
-                                      @"createButton"]) {
-                UIView *target = YTKACENavigationValue(responder, name);
+                                      @"createButton", @"_cameraButton",
+                                      @"_creationButton", @"_createButton",
+                                      @"_plusButton", @"plusButton"]) {
+                UIView *target = YTKACENavigationIvarView(responder, name);
                 YTKACESetNavigationHidden(target, hideCreate);
             }
             BOOL hideMore = YTKACEFeatureEnabled(
                 @"YTKACE.Preference.Navigation.MoreHidden");
-            for (NSString *name in @[@"overflowButton", @"moreButton"]) {
-                UIView *target = YTKACENavigationValue(responder, name);
+            for (NSString *name in @[@"overflowButton", @"moreButton",
+                                      @"_overflowButton", @"_moreButton",
+                                      @"_shoppingCartButton", @"shoppingCartButton"]) {
+                UIView *target = YTKACENavigationIvarView(responder, name);
                 YTKACESetNavigationHidden(target, hideMore);
+            }
+            BOOL hideNotifications = YTKACEFeatureEnabled(
+                @"YTKACE.Preference.Navigation.NotificationsHidden");
+            for (NSString *name in @[@"notificationButton", @"newNotificationButton",
+                                      @"notificationBellButton", @"notificationBellView",
+                                      @"_notificationButton", @"_newNotificationButton",
+                                      @"_notificationBellButton", @"_notificationBellView"]) {
+                UIView *target = YTKACENavigationIvarView(responder, name);
+                YTKACESetNavigationHidden(target, hideNotifications);
+            }
+            BOOL hideMessages = YTKACEFeatureEnabled(
+                @"YTKACE.Preference.Navigation.MessagesHidden");
+            for (NSString *name in @[@"connectionsInboxButton", @"connectionsButton",
+                                      @"messagesButton", @"messageButton", @"chatButton",
+                                      @"inboxButton", @"_connectionsInboxButton",
+                                      @"_connectionsButton", @"_messagesButton",
+                                      @"_messageButton", @"_chatButton", @"_inboxButton"]) {
+                UIView *target = YTKACENavigationIvarView(responder, name);
+                YTKACESetNavigationHidden(target, hideMessages);
+            }
+            BOOL hideCast = YTKACEFeatureEnabled(
+                @"YTKACE.Preference.Navigation.CastHidden");
+            for (NSString *name in @[@"MDXButton", @"_MDXButton", @"castButton", @"_castButton"]) {
+                UIView *target = YTKACENavigationIvarView(responder, name);
+                YTKACESetNavigationHidden(target, hideCast);
             }
             return;
         }
@@ -473,20 +648,23 @@ static void YTKACEApplyNavigationSelectors(id owner) {
     NSDictionary<NSString *, NSArray<NSString *> *> *groups = @{
         @"YTKACE.Preference.Navigation.NotificationsHidden": @[
             @"notificationButton", @"newNotificationButton",
-            @"notificationBellButton", @"notificationBellView"
+            @"notificationBellButton", @"notificationBellView",
+            @"_notificationButton"
         ],
         @"YTKACE.Preference.Navigation.MessagesHidden": @[
-            @"connectionsButton", @"messagesButton", @"messageButton",
-            @"chatButton", @"inboxButton"
+            @"connectionsInboxButton", @"connectionsButton", @"messagesButton",
+            @"messageButton", @"chatButton", @"inboxButton",
+            @"connectionsInboxButton", @"_connectionsInboxButton"
         ],
         @"YTKACE.Preference.Navigation.SearchHidden": @[@"searchButton"],
-        @"YTKACE.Preference.Navigation.CastHidden": @[@"castButton", @"MDXButton"],
+        @"YTKACE.Preference.Navigation.CastHidden": @[@"castButton", @"MDXButton", @"_MDXButton"],
         @"YTKACE.Preference.Navigation.AccountHidden": @[@"accountButton", @"avatarButton"],
         @"YTKACE.Preference.Navigation.CreateHidden": @[
-            @"creationButton", @"createButton", @"cameraButton"
+            @"creationButton", @"createButton", @"cameraButton", @"_cameraButton",
+            @"plusButton"
         ],
         @"YTKACE.Preference.Navigation.MoreHidden": @[
-            @"overflowButton", @"moreButton"
+            @"overflowButton", @"moreButton", @"_overflowButton"
         ]
     };
     for (NSString *key in groups) {
@@ -608,8 +786,10 @@ static void YTKACEYTImageSetHidden(UIView *receiver,
 // The setting that hides this top bar button, if any. Ids first, since
 // labels change with the app language.
 static NSString *YTKACEQTMButtonHideKey(UIView *receiver) {
-    NSString *identifier = receiver.accessibilityIdentifier.lowercaseString;
-    NSString *label = receiver.accessibilityLabel.lowercaseString;
+    NSString *identifier = receiver.accessibilityIdentifier.lowercaseString ?: @"";
+    NSString *label = receiver.accessibilityLabel.lowercaseString ?: @"";
+    NSString *hint = receiver.accessibilityHint.lowercaseString ?: @"";
+    NSString *token = [NSString stringWithFormat:@"%@ %@ %@", identifier, label, hint];
     if ([identifier isEqualToString:@"id.connections.inbox.button"] ||
         [label isEqualToString:@"messages"] ||
         [label isEqualToString:@"message"] ||
@@ -626,14 +806,43 @@ static NSString *YTKACEQTMButtonHideKey(UIView *receiver) {
         return @"YTKACE.Preference.Navigation.NotificationsHidden";
     }
     if (YTKACEInsideRightNavigation(receiver)) {
+        // Localized labels (Chinese and others) and variants whose label or id
+        // didn't match the exact English names above. Only inside the right
+        // navigation bar, so the same words elsewhere (settings pages, search
+        // suggestions) are never touched.
+        if ([label containsString:@"消息"] ||
+            [label containsString:@"訊息"] ||
+            [label containsString:@"私信"] ||
+            [token containsString:@"connectionsinbox"] ||
+            [token containsString:@"connections_inbox"]) {
+            return @"YTKACE.Preference.Navigation.MessagesHidden";
+        }
+        if ([label containsString:@"搜索"] ||
+            [label containsString:@"搜尋"] ||
+            [label containsString:@"搜寻"]) {
+            return @"YTKACE.Preference.Navigation.SearchHidden";
+        }
+        if ([token containsString:@"notification"] ||
+            [token containsString:@"bell"] ||
+            [token containsString:@"通知"] ||
+            [token containsString:@"铃铛"] ||
+            [token containsString:@"鈴鐺"] ||
+            [token containsString:@"提醒"]) {
+            return @"YTKACE.Preference.Navigation.NotificationsHidden";
+        }
         if ([identifier containsString:@"creat"] ||
             [identifier containsString:@"camera"] ||
             [label containsString:@"create"] ||
             [label containsString:@"camera"] ||
             [label containsString:@"创建"] ||
+            [label containsString:@"建立"] ||
+            [label containsString:@"创建"] ||
             [label containsString:@"拍摄"] ||
+            [label containsString:@"拍攝"] ||
             [label containsString:@"上传"] ||
-            [label containsString:@"录制"]) {
+            [label containsString:@"上傳"] ||
+            [label containsString:@"录制"] ||
+            [label containsString:@"錄製"]) {
             return @"YTKACE.Preference.Navigation.CreateHidden";
         }
         if ([identifier containsString:@"overflow"] ||
@@ -643,7 +852,9 @@ static NSString *YTKACEQTMButtonHideKey(UIView *receiver) {
             [label containsString:@"其他操作"] ||
             [label isEqualToString:@"action menu"] ||
             [label containsString:@"菜单"] ||
-            [label containsString:@"选项"]) {
+            [label containsString:@"選單"] ||
+            [label containsString:@"选项"] ||
+            [label containsString:@"選項"]) {
             return @"YTKACE.Preference.Navigation.MoreHidden";
         }
     }
@@ -666,10 +877,15 @@ static void YTKACEQTMButtonLayout(UIView *receiver, SEL selector) {
 // Some tabs (You) show their top bar buttons again after layout, so keep
 // hidden buttons hidden here too.
 static void YTKACEQTMButtonSetHidden(UIView *receiver, SEL selector, BOOL hidden) {
-    if (!hidden) {
-        NSString *key = YTKACEQTMButtonHideKey(receiver);
-        if (key != nil && YTKACEFeatureEnabled(key) &&
-            YTKACEInsideRightNavigation(receiver)) hidden = YES;
+    if (!hidden && YTKACEInsideRightNavigation(receiver)) {
+        if (YTKACEIsSearchOnlyMode() &&
+            !YTKACEIsKeptNavigationView(receiver) &&
+            !YTKACEIsSearchNavigationView(receiver)) {
+            hidden = YES;
+        } else {
+            NSString *key = YTKACEQTMButtonHideKey(receiver);
+            if (key != nil && YTKACEFeatureEnabled(key)) hidden = YES;
+        }
     }
     ((void (*)(id, SEL, BOOL))OriginalQTMButtonSetHidden)(receiver, selector, hidden);
 }
@@ -804,8 +1020,45 @@ static void YTKACEYTImageViewLayout(UIView *receiver, SEL selector) {
     }
 }
 
+static IMP OriginalRightNavLayout;
+static IMP OriginalRightNavMoveToWindow;
+static IMP OriginalRightNavDidAddSubview;
+
+static void YTKACERightNavLayout(UIView *receiver, SEL selector) {
+    if (OriginalRightNavLayout != NULL) {
+        ((void (*)(id, SEL))OriginalRightNavLayout)(receiver, selector);
+    }
+    YTKACEApplyNavigationTree(receiver);
+}
+
+static void YTKACERightNavMoveToWindow(UIView *receiver, SEL selector) {
+    if (OriginalRightNavMoveToWindow != NULL) {
+        ((void (*)(id, SEL))OriginalRightNavMoveToWindow)(receiver, selector);
+    }
+    if (receiver.window != nil) YTKACEApplyNavigationTree(receiver);
+}
+
+static void YTKACERightNavDidAddSubview(UIView *receiver, SEL selector, UIView *subview) {
+    if (OriginalRightNavDidAddSubview != NULL) {
+        ((void (*)(id, SEL, id))OriginalRightNavDidAddSubview)(receiver, selector, subview);
+    }
+    YTKACEApplyNavigationTree(receiver);
+}
+
 void YTKACEInstallNavigationVisibilityHooks(void) {
     YTKACEInstallNavigationMethodHooks();
+    YTKACEInstallInstanceHook(@"YTRightNavigationButtons",
+                              @"layoutSubviews",
+                              (IMP)YTKACERightNavLayout,
+                              &OriginalRightNavLayout);
+    YTKACEInstallInstanceHook(@"YTRightNavigationButtons",
+                              @"didMoveToWindow",
+                              (IMP)YTKACERightNavMoveToWindow,
+                              &OriginalRightNavMoveToWindow);
+    YTKACEInstallInstanceHook(@"YTRightNavigationButtons",
+                              @"didAddSubview:",
+                              (IMP)YTKACERightNavDidAddSubview,
+                              &OriginalRightNavDidAddSubview);
     YTKACEInstallInstanceHook(@"YTHeaderLogoView",
                               @"layoutSubviews",
                               (IMP)YTKACEHeaderLogoLayout,

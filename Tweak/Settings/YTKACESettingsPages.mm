@@ -2306,7 +2306,10 @@ static NSDictionary *YTKACEFeedDefinition(void) {
                                @"YTKACE.Preference.Feed.PreviewsStayMuted"),
             YTKACEToggleDetail(@"Hide Feed Card Actions",
                                @"Hides the Like, Comment, Save and More buttons on feed video cards.",
-                               @"YTKACE.Preference.Feed.CardActionsHidden")
+                               @"YTKACE.Preference.Feed.CardActionsHidden"),
+            YTKACEToggleDetail(@"Hide You Library",
+                               @"Hides the Library section (Watch later, Liked videos) on the You tab.",
+                               @"YTKACE.Preference.Feed.YouLibraryHidden")
         ],
         @[
             YTKACEToggle(@"Remove Shorts Shelves", @"YTKACE.Preference.Shorts.FeedHidden", @"", @""),

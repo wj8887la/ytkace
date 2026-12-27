@@ -145,6 +145,12 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Feed.PlayablesHidden": @NO,
         // Personal build: clean Home feed cards (no Like/Comment/Save/More).
         @"YTKACE.Preference.Feed.CardActionsHidden": @YES,
+        // Personal build: hide the Library section on the You page (Watch later / Liked videos).
+        @"YTKACE.Preference.Feed.YouLibraryHidden": @YES,
+        // Personal build: Home keeps the normal single feed (no Home | Subscriptions tabs).
+        @"YTKACE.Preference.Feed.HomeTabsHidden": @YES,
+        // Personal build: remove Shorts shelves from the feed.
+        @"YTKACE.Preference.Shorts.FeedHidden": @YES,
         // Personal build: top bar keeps only Search.
         @"YTKACE.Preference.Navigation.NotificationsHidden": @YES,
         @"YTKACE.Preference.Navigation.MessagesHidden": @YES,
@@ -191,10 +197,8 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Gestures.HUDSize": @1,
         @"YTKACE.Preference.Gestures.HUDPosition": @0,
         @"YTKACE.Preference.Tabs.Startup": @"",
-        @"YTKACE.Preference.Feed.HomeTabsHidden": @NO,
         @"YTKACE.Preference.Feed.SubscriptionsChannelsHidden": @NO,
         @"YTKACE.Preference.Shorts.LimitEnabled": @NO,
-        @"YTKACE.Preference.Shorts.FeedHidden": @NO,
         @"YTKACE.Preference.Shorts.HomeKept": @NO,
         @"YTKACE.Preference.Shorts.SubscriptionsKept": @NO,
         @"YTKACE.Preference.Shorts.SearchKept": @NO,

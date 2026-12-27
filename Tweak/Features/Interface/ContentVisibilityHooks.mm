@@ -2574,6 +2574,70 @@ static BOOL YTKACEKeepsShelvesInFeed(id receiver) {
     return [personal containsObject:YTKACEBrowseID(receiver)];
 }
 
+// The You tab (browse FElibrary) carries a "Library" section with Watch later
+// and Liked videos. Its rows point at the WL / LL playlists or carry the
+// server's localized "Watch later" / "Liked videos" text. The History shelf
+// above it stays.
+static BOOL YTKACEIsYouLibrarySurface(id receiver) {
+    if (receiver == nil) return NO;
+    if ([YTKACEBrowseID(receiver) isEqualToString:@"FElibrary"]) return YES;
+    id browse = YTKACESurfaceAncestor(receiver, @"YTBrowseViewController");
+    return [YTKACEBrowseID(browse) isEqualToString:@"FElibrary"];
+}
+
+static BOOL YTKACEIsYouLibrarySection(id section) {
+    NSData *bytes = YTKACESectionBytes(section) ?: YTKACEDescendantBytes(section);
+    if (bytes.length == 0) return NO;
+    static NSArray<NSData *> *historyNeedles;
+    static NSArray<NSData *> *libraryNeedles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSData *> *history = [NSMutableArray array];
+        for (NSString *text in @[@"历史记录", @"歷史記錄", @"History", @"FEhistory"]) {
+            NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+            if (data.length != 0) [history addObject:data];
+        }
+        historyNeedles = [history copy];
+        NSMutableArray<NSData *> *library = [NSMutableArray array];
+        for (NSString *text in @[@"watch_later", @"VLWL", @"VLLL", @"watch later",
+                                  @"Watch later", @"Watch Later", @"watchLater",
+                                  @"稍后观看", @"稍後觀看", @"稍後再觀看",
+                                  @"Liked videos", @"liked_videos", @"赞过的视频",
+                                  @"讚過的影片", @"喜愛的影片", @"媒体库", @"媒體庫"]) {
+            NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+            if (data.length != 0) [library addObject:data];
+        }
+        libraryNeedles = [library copy];
+    });
+    BOOL matchesLibrary = NO;
+    for (NSData *needle in libraryNeedles) {
+        if ([bytes rangeOfData:needle options:0 range:NSMakeRange(0, bytes.length)].location != NSNotFound) {
+            matchesLibrary = YES;
+            break;
+        }
+    }
+    if (!matchesLibrary) return NO;
+    for (NSData *needle in historyNeedles) {
+        if ([bytes rangeOfData:needle options:0 range:NSMakeRange(0, bytes.length)].location != NSNotFound) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static void YTKACEStripYouLibrarySections(id receiver, NSMutableArray *sections) {
+    if (![sections isKindOfClass:NSMutableArray.class] || sections.count == 0) return;
+    if (!YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.YouLibraryHidden")) return;
+    if (!YTKACEIsYouLibrarySurface(receiver)) return;
+    NSIndexSet *drop = [sections indexesOfObjectsPassingTest:
+        ^BOOL(id section, __unused NSUInteger index, __unused BOOL *stop) {
+        return YTKACEIsYouLibrarySection(section);
+    }];
+    if (drop.count == 0) return;
+    [sections removeObjectsAtIndexes:drop];
+    YTKACEDebugLog(@"feed", @"removed You library section (%lu)", (unsigned long)drop.count);
+}
+
 static const void *YTKACEAIChannelKey = &YTKACEAIChannelKey;
 
 static BOOL YTKACESectionIsAIChannel(id receiver, id section, BOOL blocklist, BOOL warnlist) {
@@ -2778,6 +2842,12 @@ static NSArray *YTKACEFilteredFeedSections(id receiver, NSArray *sections) {
             YTKACEDebugLog(@"promo", @"removed Premium featured shelf from feed");
         }
     }
+    if ([adFiltered isKindOfClass:NSArray.class] && adFiltered.count != 0) {
+        NSMutableArray *youFiltered = [adFiltered isKindOfClass:NSMutableArray.class]
+            ? (NSMutableArray *)adFiltered : [adFiltered mutableCopy];
+        YTKACEStripYouLibrarySections(receiver, youFiltered);
+        adFiltered = youFiltered;
+    }
     if (!atomic_load(&YTKACEFeedHideAny) ||
         ![adFiltered isKindOfClass:NSArray.class]) {
         return adFiltered;
@@ -2934,35 +3004,102 @@ static BOOL YTKACEInsideVideoFeedCard(UIView *view) {
     return NO;
 }
 
-static BOOL YTKACEFeedCardActionShouldHide(UIView *view) {
-    if (view == nil || !atomic_load(&YTKACEFeedCardActionsHide)) return NO;
-    NSString *identifier = view.accessibilityIdentifier.lowercaseString ?: @"";
-    NSString *className = NSStringFromClass(view.class) ?: @"";
-    // The older card layout's toolbar (comments use it too, so the card check
-    // keeps it off comment and backstage views).
-    if ([className containsString:@"YTEngagementToolbarView"] &&
-        YTKACEInsideVideoFeedCard(view)) {
-        return YES;
+// The Elements (EML) video cards in the Home feed: their buttons are painted by
+// ELM rather than drawn as separate controls, so accept any view under an ELM
+// card as long as the screen is not the watch page, Comments or Shorts.
+static BOOL YTKACEInsideELMFeedContext(UIView *view) {
+    BOOL elm = NO;
+    for (UIView *parent = view; parent != nil; parent = parent.superview) {
+        NSString *name = NSStringFromClass(parent.class).lowercaseString;
+        if ([name containsString:@"comment"] || [name containsString:@"backstage"] ||
+            [name containsString:@"watch"] || [name containsString:@"shorts"] ||
+            [name containsString:@"reel"] || [name containsString:@"sheet"] ||
+            [name containsString:@"player"]) {
+            return NO;
+        }
+        if ([name containsString:@"elmn"] || [name containsString:@"elmcell"] ||
+            [name containsString:@"asdisplayview"] ||
+            [name containsString:@"collectionviewcell"] ||
+            [name containsString:@"ascollection"] ||
+            [name containsString:@"tableviewcell"]) {
+            elm = YES;
+        }
     }
-    if (!YTKACEInsideLockupMetadata(view)) return NO;
-    if ([identifier containsString:@"action_bar"]) return YES;
-    BOOL button = [view isKindOfClass:UIButton.class] ||
-        [view isKindOfClass:UIControl.class] ||
-        (view.accessibilityTraits & UIAccessibilityTraitButton) != 0;
-    if (!button) return NO;
-    NSString *label = view.accessibilityLabel.lowercaseString ?: @"";
-    if (label.length == 0 || label.length > 140) return NO;
-    NSString *token = [NSString stringWithFormat:@"%@ %@", identifier, label];
-    for (NSString *word in @[@"overflow", @"like", @"unlike", @"comment",
-                             @"comments", @"reply", @"save", @"bookmark",
-                             @"more", @"menu"]) {
+    if (!elm) return NO;
+    UIResponder *responder = view;
+    for (NSUInteger depth = 0; responder != nil && depth < 40; depth++) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            NSString *name = NSStringFromClass(responder.class).lowercaseString;
+            if ([name containsString:@"watch"] || [name containsString:@"player"] ||
+                [name containsString:@"shorts"] || [name containsString:@"reel"] ||
+                [name containsString:@"comment"] || [name containsString:@"engagement"] ||
+                [name containsString:@"sheet"]) {
+                return NO;
+            }
+            return YES;
+        }
+        if (responder == responder.nextResponder) break;
+        responder = responder.nextResponder;
+    }
+    return YES;
+}
+
+static BOOL YTKACEFeedCardActionCandidateView(UIView *view) {
+    if (view == nil) return NO;
+    if ([view isKindOfClass:UIControl.class]) return YES;
+    if ((view.accessibilityTraits & UIAccessibilityTraitButton) != 0) return YES;
+    NSString *className = NSStringFromClass(view.class).lowercaseString ?: @"";
+    for (NSString *word in @[@"button", @"elmnodeview", @"elmnpaintunitview",
+                             @"elmnview", @"action", @"toolbar", @"overflow"]) {
+        if ([className containsString:word]) return YES;
+    }
+    return view.accessibilityIdentifier.length != 0 && view.accessibilityLabel.length != 0;
+}
+
+static BOOL YTKACEFeedCardActionTokenMatch(NSString *token) {
+    if (token.length == 0) return NO;
+    for (NSString *word in @[@"overflow", @"like", @"unlike", @"dislike",
+                             @"comment", @"comments", @"reply", @"save",
+                             @"bookmark", @"watch later", @"share", @"more",
+                             @"menu", @"action"]) {
         if (YTKACETokenHasWord(token, word)) return YES;
     }
-    for (NSString *word in @[@"更多", @"其他操作", @"菜单", @"选项", @"赞",
-                             @"喜欢", @"评论", @"回复", @"保存", @"收藏"]) {
+    for (NSString *word in @[@"eml.overflow_button", @"overflow_button", @"action_button",
+                             @"like_button", @"comment_button", @"save_button",
+                             @"更多", @"其他操作", @"其他選項", @"菜单", @"選單",
+                             @"选项", @"選項", @"赞", @"讚", @"顶", @"頂",
+                             @"不喜欢", @"不喜歡", @"评论", @"評論", @"回复",
+                             @"回覆", @"保存", @"收藏", @"稍后观看", @"稍後觀看",
+                             @"分享"]) {
         if ([token containsString:word]) return YES;
     }
     return NO;
+}
+
+static BOOL YTKACEFeedCardActionShouldHide(UIView *view) {
+    if (view == nil || !atomic_load(&YTKACEFeedCardActionsHide)) return NO;
+    if (YTKACEViewIsInsideWatchActionBar(view)) return NO;
+    NSString *identifier = view.accessibilityIdentifier.lowercaseString ?: @"";
+    NSString *label = view.accessibilityLabel.lowercaseString ?: @"";
+    NSString *className = NSStringFromClass(view.class) ?: @"";
+    // The older card layout's toolbar (comments use it too, so the card check
+    // keeps it off comment and backstage views).
+    if ([className containsString:@"YTEngagementToolbarView"] ||
+        [className containsString:@"YTEngagementToolbarBaseButton"]) {
+        return YTKACEInsideVideoFeedCard(view) || YTKACEInsideELMFeedContext(view);
+    }
+    if (label.length == 0 && identifier.length == 0) return NO;
+    if (!YTKACEInsideLockupMetadata(view) && !YTKACEInsideELMFeedContext(view)) return NO;
+    if (!YTKACEFeedCardActionCandidateView(view)) return NO;
+    if (label.length > 64) return NO;
+    NSString *token = [NSString stringWithFormat:@"%@ %@", identifier, label];
+    if (!YTKACEFeedCardActionTokenMatch(token)) return NO;
+    // Don't take out a whole wrapper that holds several controls.
+    NSString *lowerClass = className.lowercaseString;
+    if (view.subviews.count > 3 &&
+        (view.accessibilityTraits & UIAccessibilityTraitButton) == 0 &&
+        ![lowerClass containsString:@"button"]) return NO;
+    return YES;
 }
 
 static NSHashTable<UIView *> *YTKACEFeedCardHiddenViews;
@@ -4047,6 +4184,12 @@ static void YTKACEStripGuidelinesSections(id model) {
 static void YTKACESetupSectionList(id receiver, SEL selector, id model, BOOL loadingMore,
                                    BOOL refreshing, BOOL preserveHeader) {
     YTKACEStripGuidelinesSections(model);
+    if (YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.YouLibraryHidden")) {
+        id sections = YTKACEFastContents(model);
+        if ([sections isKindOfClass:NSMutableArray.class]) {
+            YTKACEStripYouLibrarySections(receiver, (NSMutableArray *)sections);
+        }
+    }
     if (OriginalSetupSectionList != NULL) {
         ((void (*)(id, SEL, id, BOOL, BOOL, BOOL))OriginalSetupSectionList)(
             receiver, selector, model, loadingMore, refreshing, preserveHeader);

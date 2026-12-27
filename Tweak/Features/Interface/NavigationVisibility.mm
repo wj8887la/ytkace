@@ -220,6 +220,9 @@ static BOOL YTKACEMatchesAncestorButton(UIView *view, NSString *accessor) {
     return NO;
 }
 
+static const void *YTKACEMoreButtonFlag = &YTKACEMoreButtonFlag;
+static BOOL YTKACEIsAccountLikeView(UIView *view);
+
 static BOOL YTKACENavigationShouldHide(UIView *view) {
     if (!YTKACEIsNavigationIcon(view)) return NO;
     NSString *token = [[NSString stringWithFormat:@"%@ %@ %@",
@@ -251,6 +254,31 @@ static BOOL YTKACENavigationShouldHide(UIView *view) {
     if (YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.MessagesHidden") &&
         YTKACEInsideRightNavigation(view) && YTKACEIsMessagesToken(token)) {
         return YES;
+    }
+    if (YTKACEInsideRightNavigation(view)) {
+        if (YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.CreateHidden") &&
+            ([token containsString:@"creat"] ||
+             [token containsString:@"camera"] ||
+             [token containsString:@"upload"] ||
+             [token containsString:@"创建"] ||
+             [token containsString:@"拍摄"] ||
+             [token containsString:@"上传"] ||
+             [token containsString:@"录制"] ||
+             [token containsString:@"创作"])) {
+            return YES;
+        }
+        if (YTKACEFeatureEnabled(@"YTKACE.Preference.Navigation.MoreHidden") &&
+            ([token containsString:@"overflow"] ||
+             [token containsString:@"more"] ||
+             [token containsString:@"menu"] ||
+             [token containsString:@"更多"] ||
+             [token containsString:@"菜单"] ||
+             [token containsString:@"选项"] ||
+             [token containsString:@"其他操作"] ||
+             (objc_getAssociatedObject(view, YTKACEMoreButtonFlag) != nil &&
+              !YTKACEIsAccountLikeView(view)))) {
+            return YES;
+        }
     }
     return NO;
 }
@@ -397,6 +425,50 @@ static UIView *YTKACENavigationValue(id owner, NSString *name) {
     }
 }
 
+static BOOL YTKACEIsAccountLikeView(UIView *view) {
+    if (view == nil) return NO;
+    if ([view isKindOfClass:NSClassFromString(@"YTAccountAvatarButton")]) {
+        return YES;
+    }
+    NSString *token = [[NSString stringWithFormat:@"%@ %@ %@",
+                        NSStringFromClass(view.class),
+                        view.accessibilityIdentifier ?: @"",
+                        view.accessibilityLabel ?: @""] lowercaseString];
+    return [token containsString:@"account"] ||
+        [token containsString:@"avatar"] ||
+        [token containsString:@"profile"] ||
+        [token containsString:@"账号"] ||
+        [token containsString:@"头像"];
+}
+
+// The right navigation bar owner, YTHeaderViewController, keeps the camera and
+// overflow buttons in ivars. Find it up the responder chain from the bar.
+static void YTKACEApplyHeaderControllerNavigation(id owner) {
+    if (![owner isKindOfClass:UIView.class]) return;
+    UIResponder *responder = ((UIView *)owner).nextResponder;
+    for (NSUInteger depth = 0; responder != nil && depth < 30; depth++) {
+        if ([NSStringFromClass(responder.class)
+                isEqualToString:@"YTHeaderViewController"]) {
+            BOOL hideCreate = YTKACEFeatureEnabled(
+                @"YTKACE.Preference.Navigation.CreateHidden");
+            for (NSString *name in @[@"creationButton", @"cameraButton",
+                                      @"createButton"]) {
+                UIView *target = YTKACENavigationValue(responder, name);
+                YTKACESetNavigationHidden(target, hideCreate);
+            }
+            BOOL hideMore = YTKACEFeatureEnabled(
+                @"YTKACE.Preference.Navigation.MoreHidden");
+            for (NSString *name in @[@"overflowButton", @"moreButton"]) {
+                UIView *target = YTKACENavigationValue(responder, name);
+                YTKACESetNavigationHidden(target, hideMore);
+            }
+            return;
+        }
+        if ([responder isKindOfClass:UIWindow.class]) break;
+        responder = responder.nextResponder;
+    }
+}
+
 static void YTKACEApplyNavigationSelectors(id owner) {
     NSDictionary<NSString *, NSArray<NSString *> *> *groups = @{
         @"YTKACE.Preference.Navigation.NotificationsHidden": @[
@@ -409,7 +481,13 @@ static void YTKACEApplyNavigationSelectors(id owner) {
         ],
         @"YTKACE.Preference.Navigation.SearchHidden": @[@"searchButton"],
         @"YTKACE.Preference.Navigation.CastHidden": @[@"castButton", @"MDXButton"],
-        @"YTKACE.Preference.Navigation.AccountHidden": @[@"accountButton", @"avatarButton"]
+        @"YTKACE.Preference.Navigation.AccountHidden": @[@"accountButton", @"avatarButton"],
+        @"YTKACE.Preference.Navigation.CreateHidden": @[
+            @"creationButton", @"createButton", @"cameraButton"
+        ],
+        @"YTKACE.Preference.Navigation.MoreHidden": @[
+            @"overflowButton", @"moreButton"
+        ]
     };
     for (NSString *key in groups) {
         BOOL hidden = YTKACEFeatureEnabled(key);
@@ -423,6 +501,23 @@ static void YTKACEApplyNavigationSelectors(id owner) {
             }
         }
     }
+    // The main top bar's right button is the account avatar or the overflow
+    // button depending on the server. Hide it only when it isn't the account.
+    BOOL hideMore = YTKACEFeatureEnabled(
+        @"YTKACE.Preference.Navigation.MoreHidden");
+    UIView *rightButton = YTKACENavigationValue(owner, @"rightButton");
+    if (rightButton != nil) {
+        BOOL hideRight = hideMore && !YTKACEIsAccountLikeView(rightButton);
+        if (hideRight) {
+            objc_setAssociatedObject(rightButton, YTKACEMoreButtonFlag, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else {
+            objc_setAssociatedObject(rightButton, YTKACEMoreButtonFlag, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        YTKACESetNavigationHidden(rightButton, hideRight);
+    }
+    YTKACEApplyHeaderControllerNavigation(owner);
 }
 
 void YTKACEApplyRightNavigationVisibility(UIView *view) {
@@ -529,6 +624,28 @@ static NSString *YTKACEQTMButtonHideKey(UIView *receiver) {
     if ([label isEqualToString:@"notifications"] ||
         [label isEqualToString:@"notification"]) {
         return @"YTKACE.Preference.Navigation.NotificationsHidden";
+    }
+    if (YTKACEInsideRightNavigation(receiver)) {
+        if ([identifier containsString:@"creat"] ||
+            [identifier containsString:@"camera"] ||
+            [label containsString:@"create"] ||
+            [label containsString:@"camera"] ||
+            [label containsString:@"创建"] ||
+            [label containsString:@"拍摄"] ||
+            [label containsString:@"上传"] ||
+            [label containsString:@"录制"]) {
+            return @"YTKACE.Preference.Navigation.CreateHidden";
+        }
+        if ([identifier containsString:@"overflow"] ||
+            [label containsString:@"more"] ||
+            [label containsString:@"overflow"] ||
+            [label containsString:@"更多"] ||
+            [label containsString:@"其他操作"] ||
+            [label isEqualToString:@"action menu"] ||
+            [label containsString:@"菜单"] ||
+            [label containsString:@"选项"]) {
+            return @"YTKACE.Preference.Navigation.MoreHidden";
+        }
     }
     return nil;
 }

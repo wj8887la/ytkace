@@ -395,7 +395,9 @@ BOOL YTKACEPreferenceNeedsRestart(NSString *key) {
         @"YTKACE.Preference.Shorts.LiveHidden",
         @"YTKACE.Preference.Shorts.PostsHidden",
         @"YTKACE.Preference.Language",
-        @"YTKACE.Preference.Navigation.NotificationsHidden"
+        @"YTKACE.Preference.Navigation.NotificationsHidden",
+        @"YTKACE.Preference.Navigation.CreateHidden",
+        @"YTKACE.Preference.Navigation.MoreHidden"
     ] containsObject:key];
 }
 
@@ -2301,7 +2303,10 @@ static NSDictionary *YTKACEFeedDefinition(void) {
             YTKACEToggleDetail(@"Stop Feed Previews", @"Don't play videos in the feed when you scroll or rest a finger on them.",
                                @"YTKACE.Preference.Feed.InlinePlaybackDisabled"),
             YTKACEToggleDetail(@"Keep Previews Muted", @"Volume buttons don't turn on sound for feed previews.",
-                               @"YTKACE.Preference.Feed.PreviewsStayMuted")
+                               @"YTKACE.Preference.Feed.PreviewsStayMuted"),
+            YTKACEToggleDetail(@"Hide Feed Card Actions",
+                               @"Hides the Like, Comment, Save and More buttons on feed video cards.",
+                               @"YTKACE.Preference.Feed.CardActionsHidden")
         ],
         @[
             YTKACEToggle(@"Remove Shorts Shelves", @"YTKACE.Preference.Shorts.FeedHidden", @"", @""),
@@ -2487,6 +2492,8 @@ static NSDictionary *YTKACETopBarDefinition(void) {
         @[
             YTKACEToggle(@"Remove Notifications Button", @"YTKACE.Preference.Navigation.NotificationsHidden", @"", @""),
             YTKACEToggle(@"Remove Messages Button", @"YTKACE.Preference.Navigation.MessagesHidden", @"", @""),
+            YTKACEToggle(@"Hide Create Button", @"YTKACE.Preference.Navigation.CreateHidden", @"", @""),
+            YTKACEToggle(@"Hide More Button", @"YTKACE.Preference.Navigation.MoreHidden", @"", @""),
             YTKACEToggle(@"Remove Search Button", @"YTKACE.Preference.Navigation.SearchHidden", @"", @""),
             YTKACEToggleDetail(@"Hold Search to Open Link", @"Hold the search button to open a copied YouTube link.",
                                @"YTKACE.Preference.Navigation.HoldSearchOpenLink"),

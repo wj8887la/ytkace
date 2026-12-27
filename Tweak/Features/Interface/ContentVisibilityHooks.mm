@@ -1637,6 +1637,7 @@ static _Atomic BOOL YTKACEFeedHideAIBlock = NO;
 static _Atomic BOOL YTKACEFeedHideAIWarn = NO;
 static _Atomic BOOL YTKACEFeedHideAny = NO;
 static _Atomic BOOL YTKACEFeedActionHideAny = NO;
+static _Atomic BOOL YTKACEFeedCardActionsHide = NO;
 static _Atomic BOOL YTKACEContentHideAny = NO;
 
 static void YTKACEFeedRefreshFlags(void) {
@@ -1661,8 +1662,11 @@ static void YTKACEFeedRefreshFlags(void) {
     BOOL hideAny = (hideShorts || hideProducts || hideHomeLive || hideUpcoming ||
         hideCommunity || hideHorizontalShelves || hideMixes || hidePlayables || hideAIBlock || hideAIWarn);
     BOOL actionHideAny = YTKACEAnyActionPreferenceEnabled();
+    BOOL cardActionsHide =
+        YTKACEFeatureEnabled(@"YTKACE.Preference.Feed.CardActionsHidden");
     BOOL contentHideAny = (hideAny ||
         actionHideAny ||
+        cardActionsHide ||
         YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CommentsHidden") ||
         YTKACEFeatureEnabled(@"YTKACE.Preference.Overlay.CommentPreviewsHidden") ||
         YTKACEShortsSuggestionPillHidden() ||
@@ -1696,6 +1700,7 @@ static void YTKACEFeedRefreshFlags(void) {
     atomic_store(&YTKACEFeedHideAIWarn, hideAIWarn);
     atomic_store(&YTKACEFeedHideAny, hideAny);
     atomic_store(&YTKACEFeedActionHideAny, actionHideAny);
+    atomic_store(&YTKACEFeedCardActionsHide, cardActionsHide);
     atomic_store(&YTKACEContentHideAny, contentHideAny);
 }
 
@@ -2879,6 +2884,129 @@ static BOOL YTKACEContentContains(NSString *token,
 
 static BOOL YTKACEViewInsideReelOverlay(UIView *view);
 
+// Home feed cards can carry a row of Like, Comment, Save and More buttons.
+// Hide those buttons only, and only inside feed card metadata, so the watch
+// page action bar and comments stay untouched.
+static BOOL YTKACETokenHasWord(NSString *token, NSString *word) {
+    NSRange search = NSMakeRange(0, token.length);
+    while (search.length != 0) {
+        NSRange range = [token rangeOfString:word options:0 range:search];
+        if (range.location == NSNotFound) return NO;
+        BOOL leftOk = range.location == 0 ||
+            ![[NSCharacterSet alphanumericCharacterSet]
+                characterIsMember:[token characterAtIndex:range.location - 1]];
+        NSUInteger end = range.location + range.length;
+        BOOL rightOk = end >= token.length ||
+            ![[NSCharacterSet alphanumericCharacterSet]
+                characterIsMember:[token characterAtIndex:end]];
+        if (leftOk && rightOk) return YES;
+        NSUInteger next = range.location + 1;
+        search = NSMakeRange(next, token.length - next);
+    }
+    return NO;
+}
+
+static BOOL YTKACEInsideLockupMetadata(UIView *view) {
+    for (UIView *parent = view.superview; parent != nil;
+         parent = parent.superview) {
+        NSString *identifier = parent.accessibilityIdentifier.lowercaseString;
+        if ([identifier containsString:@"lockup_metadata"]) return YES;
+    }
+    return NO;
+}
+
+static BOOL YTKACEInsideVideoFeedCard(UIView *view) {
+    for (UIView *parent = view.superview; parent != nil;
+         parent = parent.superview) {
+        NSString *name = NSStringFromClass(parent.class).lowercaseString;
+        if ([name containsString:@"comment"] ||
+            [name containsString:@"backstage"]) {
+            return NO;
+        }
+        if ([name isEqualToString:@"ytvideoview"] ||
+            [name isEqualToString:@"ytvideocell"] ||
+            [name isEqualToString:@"ytvideofeedentrycell"] ||
+            [name isEqualToString:@"ytvideoviewcell"] ||
+            [name isEqualToString:@"ytfeedentrycell"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL YTKACEFeedCardActionShouldHide(UIView *view) {
+    if (view == nil || !atomic_load(&YTKACEFeedCardActionsHide)) return NO;
+    NSString *identifier = view.accessibilityIdentifier.lowercaseString ?: @"";
+    NSString *className = NSStringFromClass(view.class) ?: @"";
+    // The older card layout's toolbar (comments use it too, so the card check
+    // keeps it off comment and backstage views).
+    if ([className containsString:@"YTEngagementToolbarView"] &&
+        YTKACEInsideVideoFeedCard(view)) {
+        return YES;
+    }
+    if (!YTKACEInsideLockupMetadata(view)) return NO;
+    if ([identifier containsString:@"action_bar"]) return YES;
+    BOOL button = [view isKindOfClass:UIButton.class] ||
+        [view isKindOfClass:UIControl.class] ||
+        (view.accessibilityTraits & UIAccessibilityTraitButton) != 0;
+    if (!button) return NO;
+    NSString *label = view.accessibilityLabel.lowercaseString ?: @"";
+    if (label.length == 0 || label.length > 140) return NO;
+    NSString *token = [NSString stringWithFormat:@"%@ %@", identifier, label];
+    for (NSString *word in @[@"overflow", @"like", @"unlike", @"comment",
+                             @"comments", @"reply", @"save", @"bookmark",
+                             @"more", @"menu"]) {
+        if (YTKACETokenHasWord(token, word)) return YES;
+    }
+    for (NSString *word in @[@"更多", @"其他操作", @"菜单", @"选项", @"赞",
+                             @"喜欢", @"评论", @"回复", @"保存", @"收藏"]) {
+        if ([token containsString:word]) return YES;
+    }
+    return NO;
+}
+
+static NSHashTable<UIView *> *YTKACEFeedCardHiddenViews;
+static void YTKACESetFeedCardActionHidden(UIView *view, BOOL hidden) {
+    NSNumber *baseline = objc_getAssociatedObject(view, YTKACEContentHiddenAssociation);
+    if (hidden) {
+        if (baseline == nil) {
+            objc_setAssociatedObject(view, YTKACEContentHiddenAssociation, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        view.hidden = YES;
+        view.userInteractionEnabled = NO;
+    } else if (baseline != nil) {
+        view.hidden = NO;
+        view.userInteractionEnabled = YES;
+        objc_setAssociatedObject(view, YTKACEContentHiddenAssociation, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void YTKACEApplyFeedCardActionsInTree(UIView *root, NSUInteger depth) {
+    if (root == nil) return;
+    if (!atomic_load(&YTKACEFeedCardActionsHide)) {
+        if (YTKACEFeedCardHiddenViews == nil ||
+            YTKACEFeedCardHiddenViews.count == 0) return;
+        for (UIView *view in YTKACEFeedCardHiddenViews.allObjects) {
+            YTKACESetFeedCardActionHidden(view, NO);
+        }
+        [YTKACEFeedCardHiddenViews removeAllObjects];
+        return;
+    }
+    if (depth > 12) return;
+    if (YTKACEFeedCardActionShouldHide(root)) {
+        if (YTKACEFeedCardHiddenViews == nil) {
+            YTKACEFeedCardHiddenViews = [NSHashTable weakObjectsHashTable];
+        }
+        if (!root.hidden) [YTKACEFeedCardHiddenViews addObject:root];
+        YTKACESetFeedCardActionHidden(root, YES);
+    }
+    for (UIView *child in root.subviews) {
+        YTKACEApplyFeedCardActionsInTree(child, depth + 1);
+    }
+}
+
 static BOOL YTKACEContentShouldHide(UIView *view, BOOL *hideSuperview) {
     NSString *identifier = [view.accessibilityIdentifier.lowercaseString
         stringByReplacingOccurrencesOfString:@"." withString:@"_"];
@@ -2998,6 +3126,7 @@ static BOOL YTKACEContentShouldHide(UIView *view, BOOL *hideSuperview) {
         [identifier isEqualToString:@"feed_nudge_view"]) {
         return YES;
     }
+    if (YTKACEFeedCardActionShouldHide(view)) return YES;
     return NO;
 }
 
@@ -3114,7 +3243,40 @@ static void YTKACEDisplayViewDidMove(UIView *receiver, SEL selector) {
     YTKACEApplyContentVisibility(receiver);
     YTKACEConsiderProductDisplayView(receiver, receiver.accessibilityIdentifier);
     YTKACEReturnDislikeConsiderView(receiver);
+    YTKACEApplyFeedCardActionsInTree(receiver, 0);
     if (receiver.window != nil) YTKACEShortsTopBarChildMoved(receiver);
+}
+
+static IMP OriginalElementViewLayout;
+static IMP OriginalElementNodeLayout;
+static IMP OriginalToolbarViewDidMove;
+
+static void YTKACEElementViewLayout(UIView *receiver, SEL selector) {
+    if (OriginalElementViewLayout != NULL) {
+        ((void (*)(id, SEL))OriginalElementViewLayout)(receiver, selector);
+    }
+    YTKACEApplyFeedCardActionsInTree(receiver, 0);
+}
+
+static void YTKACEElementNodeLayout(UIView *receiver, SEL selector) {
+    if (OriginalElementNodeLayout != NULL) {
+        ((void (*)(id, SEL))OriginalElementNodeLayout)(receiver, selector);
+    }
+    if (atomic_load(&YTKACEFeedCardActionsHide) &&
+        YTKACEFeedCardActionShouldHide(receiver)) {
+        YTKACESetFeedCardActionHidden(receiver, YES);
+    }
+}
+
+static void YTKACEToolbarViewDidMove(UIView *receiver, SEL selector) {
+    if (OriginalToolbarViewDidMove != NULL) {
+        ((void (*)(id, SEL))OriginalToolbarViewDidMove)(receiver, selector);
+    }
+    if (receiver.window != nil &&
+        atomic_load(&YTKACEFeedCardActionsHide) &&
+        YTKACEFeedCardActionShouldHide(receiver)) {
+        YTKACESetFeedCardActionHidden(receiver, YES);
+    }
 }
 
 
@@ -4093,6 +4255,18 @@ void YTKACEInstallContentVisibilityHooks(void) {
                               @"setAccessibilityIdentifier:",
                               (IMP)YTKACEDisplayViewSetIdentifier,
                               &OriginalDisplayViewSetIdentifier);
+    YTKACEInstallInstanceHook(@"ELMNView",
+                              @"layoutSubviews",
+                              (IMP)YTKACEElementViewLayout,
+                              &OriginalElementViewLayout);
+    YTKACEInstallInstanceHook(@"ELMNNodeView",
+                              @"layoutSubviews",
+                              (IMP)YTKACEElementNodeLayout,
+                              &OriginalElementNodeLayout);
+    YTKACEInstallInstanceHook(@"YTEngagementToolbarView",
+                              @"didMoveToWindow",
+                              (IMP)YTKACEToolbarViewDidMove,
+                              &OriginalToolbarViewDidMove);
     YTKACEInstallInstanceHook(@"YTInnerTubeCollectionViewController",
                               @"addSectionsFromArray:",
                               (IMP)YTKACEAddSections,

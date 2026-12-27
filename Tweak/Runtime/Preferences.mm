@@ -143,7 +143,14 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.Feed.HomeLiveHidden": @NO,
         @"YTKACE.Preference.Feed.UpcomingHidden": @NO,
         @"YTKACE.Preference.Feed.PlayablesHidden": @NO,
-        @"YTKACE.Preference.Navigation.MessagesHidden": @NO,
+        // Personal build: clean Home feed cards (no Like/Comment/Save/More).
+        @"YTKACE.Preference.Feed.CardActionsHidden": @YES,
+        // Personal build: top bar keeps only Search.
+        @"YTKACE.Preference.Navigation.NotificationsHidden": @YES,
+        @"YTKACE.Preference.Navigation.MessagesHidden": @YES,
+        @"YTKACE.Preference.Navigation.CastHidden": @YES,
+        @"YTKACE.Preference.Navigation.CreateHidden": @YES,
+        @"YTKACE.Preference.Navigation.MoreHidden": @YES,
         @"YTKACE.Preference.Navigation.HoldSearchOpenLink": @NO,
         @"YTKACE.Preference.ActionBar.LikeHidden": @NO,
         @"YTKACE.Preference.ActionBar.DislikeHidden": @NO,
@@ -215,6 +222,10 @@ void YTKACERegisterDefaults(void) {
         @"YTKACE.Preference.SponsorBlock.UnskipAlertSeconds": @4.0,
         @"YTKACE.Preference.SponsorBlock.PrivateLookups": @NO,
         @"YTKACE.Preference.Downloads.ClearOnStartup": @NO,
+        // Personal build: bottom tab bar keeps only Home and You.
+        @"YTKACE.Preference.Tabs.Hidden.Shorts": @YES,
+        @"YTKACE.Preference.Tabs.Hidden.Subscriptions": @YES,
+        @"YTKACE.Preference.Tabs.Hidden.YTKACETab": @YES,
         @"YTKACE.Preference.Tabs.Hidden.Create": @YES,
         @"YTKACE.Preference.Tabs.Hidden.Music": @YES,
         @"YTKACE.Preference.Tabs.Hidden.Live": @YES,
